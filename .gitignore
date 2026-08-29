@@ -30,3 +30,8 @@ sim/sim_build/
 *.vvp
 results.xml
 *.result.xml
+
+# Local session notes / machine-specific files (not for publication)
+/HANDOVER.md
+/prompt.md
+/serial.py

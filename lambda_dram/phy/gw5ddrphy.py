@@ -84,6 +84,7 @@ class GW5DDRPHYInit(Elaboratable):
         self.stop  = Signal()
         self.delay = Signal(8)
         self.reset = Signal()
+        self.lock  = Signal()  # DDRDLL lock (synchronized, "init" domain)
 
     def elaborate(self, platform):
         m = Module()
@@ -144,6 +145,7 @@ class GW5DDRPHYInit(Elaboratable):
             self.stop.eq(stop),
             self.delay.eq(delay),
             self.reset.eq(reset),
+            self.lock.eq(lock),
         ]
         return m
 
@@ -185,13 +187,24 @@ class GW5DDRPHY(Elaboratable):
                  clk_polarity = 0,
                  dm_remapping = None,
                  csr_addr_width = 8,
-                 csr_data_width = 32):
+                 csr_data_width = 32,
+                 read_latency_extra = 0,
+                 early_write_oe = False):
         assert isinstance(cmd_delay, int) and cmd_delay < 128
         self.pads         = pads
         self.sys_clk_freq = sys_clk_freq
         self.cmd_delay    = cmd_delay
         self.clk_polarity = clk_polarity
         self.dm_remapping = dm_remapping or {}
+        # early_write_oe: open the DQ/DQS output-enable windows one sys cycle
+        # earlier than litedram's timing. Hardware bring-up on the Tang Mega
+        # 138K Pro Dock (GW5AST-138) showed the OSER4_MEM TX (tristate) path
+        # taking effect ~2 beats later than the data path: the first two
+        # beats of every write burst were never driven, so the DRAM stored
+        # garbage in cells 0-1 of each burst (cells 2-7 exact). Opening OE a
+        # cycle early is equivalent to the continuous DQS of back-to-back
+        # writes and fixes the first-beats corruption.
+        self.early_write_oe = early_write_oe
 
         memtype     = "DDR3"
         tck         = 2/(2*2*sys_clk_freq)
@@ -251,7 +264,12 @@ class GW5DDRPHY(Elaboratable):
             wrphase       = wrphase,
             cl            = cl,
             cwl           = cwl,
-            read_latency  = cl_sys_latency + 9,
+            # + read_latency_extra: shifts the rddata_valid window (in sys
+            # cycles) to center the returned data inside the 4-position
+            # bitslip range. Hardware bring-up on the Tang Mega 138K Pro Dock
+            # measured the data ~2 cycles later than litedram's cl_sys + 9
+            # (bitslip would have needed position ~6 of 4): use extra=2 there.
+            read_latency  = cl_sys_latency + 9 + read_latency_extra,
             write_latency = cwl_sys_latency - 1,
             read_leveling = True,
             bitslips      = 4,
@@ -541,8 +559,17 @@ class GW5DDRPHY(Elaboratable):
             signal = reduce(or_, [dfi_if.phases[i].wrdata_en for i in range(nphases)]),
             ntaps  = wrtap + 4,
         )
+
+        def wtap(i):
+            # wrdata_en delayed by i+1 cycles; i == -1 is the undelayed input.
+            return wrdata_en.input if i < 0 else wrdata_en.taps[i]
+
+        # The data selection (bl8_chunk) always follows litedram timing; only
+        # the output enables are optionally extended one cycle earlier (see
+        # early_write_oe in __init__).
+        oe_from = wrtap - 1 if self.early_write_oe else wrtap
         m.d.comb += [
-            dq_oe.eq(wrdata_en.taps[wrtap] | wrdata_en.taps[wrtap + 1]),
+            dq_oe.eq(reduce(or_, [wtap(i) for i in range(oe_from, wrtap + 2)])),
             bl8_chunk.eq(wrdata_en.taps[wrtap]),
             dqs_oe.eq(dq_oe),
         ]
@@ -550,7 +577,7 @@ class GW5DDRPHY(Elaboratable):
         # Write DQS Postamble/Preamble Control Path ------------------------------------------------
         # DQS Preamble 1 cycle before the first write, Postamble 1 cycle after the last write.
         m.d.comb += [
-            dqs_preamble.eq(wrdata_en.taps[wrtap - 1] & ~wrdata_en.taps[wrtap + 0]),
+            dqs_preamble.eq(wtap(oe_from - 1) & ~wtap(oe_from)),
             dqs_postamble.eq(wrdata_en.taps[wrtap + 2] & ~wrdata_en.taps[wrtap + 1]),
         ]
         return m
