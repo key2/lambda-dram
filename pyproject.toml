@@ -1,0 +1,28 @@
+[project]
+name = "lambda-dram"
+version = "0.1.0"
+description = "Amaranth port of LiteDRAM: a small, configurable DRAM controller"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "BSD-2-Clause" }
+dependencies = [
+    "amaranth>=0.5,<0.6",
+    # Fork with AXI4 support (used by lambda_dram.frontend.axi):
+    "amaranth-soc @ git+https://github.com/key2/amaranth-soc.git",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "cocotb>=2.0",  # only for the Micron-model system test (sim/)
+]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["lambda_dram*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

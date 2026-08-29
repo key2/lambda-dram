@@ -1,0 +1,27 @@
+# Reference projects (separate repositories, cloned as siblings; see README)
+/litedram/
+/litex/
+/litex-boards/
+/amaranth-soc/
+/amaranth-stream/
+/amaranth-boards/
+
+# Proprietary Micron DDR3 model (download from micron.com; see README)
+/ddr3-sdram-verilog-model/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.hypothesis/
+
+# Simulation artifacts
+sim/sim_build/
+*.vcd
+*.fst
+*.vvp
+results.xml
+*.result.xml
