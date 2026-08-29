@@ -258,6 +258,11 @@ class Multiplexer(Elaboratable):
         self.dfi           = dfi
         self.interface     = interface
 
+        # Command choosers (created here so e.g. Bandwidth can observe choose_req.cmd).
+        requests = [bm.cmd for bm in bank_machines]
+        self.choose_cmd = _CommandChooser(requests, name="choose_cmd")
+        self.choose_req = _CommandChooser(requests, name="choose_req")
+
     def elaborate(self, platform):
         m = Module()
         settings      = self.settings
@@ -270,18 +275,26 @@ class Multiplexer(Elaboratable):
         cas_allowed = Signal(init=1)
 
         # Read/Write Cmd/Dat phases ----------------------------------------------------------------
+        # rdphase/wrphase may be plain ints or Signals (e.g. LPDDR4/LPDDR5 PHYs
+        # select the command phase dynamically).
         nphases    = settings.phy.nphases
         rdphase    = settings.phy.rdphase
         wrphase    = settings.phy.wrphase
-        assert isinstance(rdphase, int) and isinstance(wrphase, int), \
-            "Dynamic rd/wr phases not supported yet"
-        rdcmdphase = (rdphase - 1) % nphases
-        wrcmdphase = (wrphase - 1) % nphases
+        if isinstance(rdphase, int):
+            rdcmdphase = (rdphase - 1) % nphases
+        else:
+            rdcmdphase = Signal.like(rdphase)
+            m.d.comb += rdcmdphase.eq((rdphase - 1) & (nphases - 1))
+        if isinstance(wrphase, int):
+            wrcmdphase = (wrphase - 1) % nphases
+        else:
+            wrcmdphase = Signal.like(wrphase)
+            m.d.comb += wrcmdphase.eq((wrphase - 1) & (nphases - 1))
 
         # Command choosing -------------------------------------------------------------------------
         requests = [bm.cmd for bm in bank_machines]
-        m.submodules.choose_cmd = choose_cmd = _CommandChooser(requests, name="choose_cmd")
-        m.submodules.choose_req = choose_req = _CommandChooser(requests, name="choose_req")
+        m.submodules.choose_cmd = choose_cmd = self.choose_cmd
+        m.submodules.choose_req = choose_req = self.choose_req
         if settings.phy.nphases == 1:
             # When only 1 phase, use choose_req for all requests.
             choose_cmd = choose_req
@@ -371,21 +384,30 @@ class Multiplexer(Elaboratable):
 
         def steerer_sel(access):
             assert access in ["read", "write"]
-            stmts = []
-            for i in range(nphases):
-                s = STEER_NOP
-                if access == "read":
-                    if i == rdphase:
+            reqphase, cmdphase = {
+                "read":  (rdphase, rdcmdphase),
+                "write": (wrphase, wrcmdphase),
+            }[access]
+            if isinstance(reqphase, int):
+                # Static phases: fully unrolled at elaboration.
+                stmts = []
+                for i in range(nphases):
+                    s = STEER_NOP
+                    if i == reqphase:
                         s = STEER_REQ
-                    elif i == rdcmdphase:
+                    elif i == cmdphase:
                         s = STEER_CMD
-                if access == "write":
-                    if i == wrphase:
-                        s = STEER_REQ
-                    elif i == wrcmdphase:
-                        s = STEER_CMD
-                stmts.append(steerer.sel[i].eq(s))
-            return stmts
+                    stmts.append(steerer.sel[i].eq(s))
+                m.d.comb += stmts
+            else:
+                # Dynamic phases (Signals): decode at runtime. sel defaults to
+                # STEER_NOP (0); CMD assignment loses against REQ on conflict
+                # (only possible when nphases == 1, where both point to phase 0).
+                for i in range(nphases):
+                    with m.If(cmdphase == i):
+                        m.d.comb += steerer.sel[i].eq(STEER_CMD)
+                    with m.If(reqphase == i):
+                        m.d.comb += steerer.sel[i].eq(STEER_REQ)
 
         # Control FSM ------------------------------------------------------------------------------
         rtw_cycles = max(settings.phy.read_latency - 1, 1)
@@ -404,7 +426,7 @@ class Multiplexer(Elaboratable):
                         choose_cmd.cmd.ready.eq(~choose_cmd.activate() | ras_allowed),
                         choose_req.cmd.ready.eq(cas_allowed),
                     ]
-                m.d.comb += steerer_sel(access="read")
+                steerer_sel(access="read")
                 with m.If(write_available):
                     # TODO: switch only after several cycles of ~read_available?
                     with m.If(~read_available | max_read_time):
@@ -424,7 +446,7 @@ class Multiplexer(Elaboratable):
                         choose_cmd.cmd.ready.eq(~choose_cmd.activate() | ras_allowed),
                         choose_req.cmd.ready.eq(cas_allowed),
                     ]
-                m.d.comb += steerer_sel(access="write")
+                steerer_sel(access="write")
                 with m.If(read_available):
                     with m.If(~write_available | max_write_time):
                         m.next = "WTR"

@@ -31,6 +31,7 @@ class ControllerSettings(Settings):
 
         # Bandwidth.
         with_bandwidth      = False,
+        bandwidth_period_bits = 24,
 
         # Refresh.
         with_refresh        = True,
@@ -113,6 +114,14 @@ class DRAMController(Elaboratable):
             dfi           = self.dfi,
             interface     = self.interface)
 
+        # Bandwidth monitor (optional; CSR bus exposed as self.bandwidth.bus) -----------------------
+        self.bandwidth = None
+        if self.settings.with_bandwidth:
+            from lambda_dram.core.bandwidth import Bandwidth
+            self.bandwidth = Bandwidth(self.multiplexer.choose_req.cmd,
+                                       data_width  = self.interface.data_width,
+                                       period_bits = self.settings.bandwidth_period_bits)
+
     def elaborate(self, platform):
         m = Module()
         m.submodules.refresher = self.refresher
@@ -120,4 +129,6 @@ class DRAMController(Elaboratable):
             m.submodules[f"bankmachine{n}"] = bank_machine
             m.d.comb += self.interface.banks[n].connect(bank_machine.req)
         m.submodules.multiplexer = self.multiplexer
+        if self.bandwidth is not None:
+            m.submodules.bandwidth = self.bandwidth
         return m

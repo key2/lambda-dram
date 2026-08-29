@@ -6,8 +6,13 @@
 /amaranth-stream/
 /amaranth-boards/
 
-# Proprietary Micron DDR3 model (download from micron.com; see README)
+# Proprietary Micron DRAM models (download from micron.com; see README)
 /ddr3-sdram-verilog-model/
+/ddr3-sdram-verilog-model.zip
+/3944512mb-ddr2/
+/3944512mb-ddr2.zip
+/ddr4-verilog-models/
+/ddr4-verilog-models.zip
 
 # Python
 __pycache__/

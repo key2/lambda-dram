@@ -15,15 +15,24 @@ import argparse
 from amaranth.hdl import *
 from amaranth.back import verilog
 
-from lambda_dram.modules import MT41K64M16
+from lambda_dram.modules import MT41K64M16, MT47H32M16
 from lambda_dram.core import DRAMCore
 from lambda_dram.phy.sim_ddr3 import SimDDR3PHY
+from lambda_dram.phy.sim_ddr2 import SimDDR2PHY
 
 
 class SimSoC(Elaboratable):
-    def __init__(self, sys_clk_freq=100e6):
-        self.module = MT41K64M16(sys_clk_freq, "1:4", speedgrade="800")
-        self.phy    = SimDDR3PHY(self.module, sys_clk_freq=sys_clk_freq)
+    def __init__(self, sys_clk_freq=100e6, memtype="DDR3"):
+        if memtype == "DDR3":
+            # Matches the Micron den1024Mb/x16/sg25 ddr3.v configuration.
+            self.module = MT41K64M16(sys_clk_freq, "1:4", speedgrade="800")
+            self.phy    = SimDDR3PHY(self.module, sys_clk_freq=sys_clk_freq)
+        elif memtype == "DDR2":
+            # Matches the Micron 512Mb/x16 ddr2.v configuration.
+            self.module = MT47H32M16(sys_clk_freq, "1:2")
+            self.phy    = SimDDR2PHY(self.module, sys_clk_freq=sys_clk_freq)
+        else:
+            raise ValueError(memtype)
         # Power up in software (CSR) control so CKE/RESET_N stay low until init.
         self.core   = DRAMCore(self.phy, self.module, sys_clk_freq,
                                with_dfii=True, dfii_sel_init=0)
@@ -87,16 +96,20 @@ class SimSoC(Elaboratable):
 
     def ports(self):
         phy = self.phy
+        pads = [
+            phy.ck, phy.ck_n, phy.cke, phy.odt,
+            phy.cs_n, phy.ras_n, phy.cas_n, phy.we_n, phy.ba, phy.a,
+            phy.dq_o, phy.dq_oe, phy.dq_i, phy.dqs_o, phy.dqs_oe, phy.dm_o,
+        ]
+        if hasattr(phy, "reset_n"):  # DDR2 has no reset pin
+            pads.append(phy.reset_n)
         return [
             self.sys16x_clk,
             self.csr_addr, self.csr_wdata, self.csr_wstb, self.csr_rdata, self.csr_rstb,
             self.uc_valid, self.uc_ready, self.uc_we, self.uc_addr,
             self.uw_valid, self.uw_ready, self.uw_data, self.uw_we,
             self.ur_valid, self.ur_ready, self.ur_data,
-            phy.ck, phy.ck_n, phy.reset_n, phy.cke, phy.odt,
-            phy.cs_n, phy.ras_n, phy.cas_n, phy.we_n, phy.ba, phy.a,
-            phy.dq_o, phy.dq_oe, phy.dq_i, phy.dqs_o, phy.dqs_oe, phy.dm_o,
-        ]
+        ] + pads
 
 
 def _fix_constant_comb_blocks(src):
@@ -166,14 +179,15 @@ def _fix_constant_comb_blocks(src):
     return "\n".join(out)
 
 
-def generate(path="sim_core.v", sys_clk_freq=100e6):
-    top = SimSoC(sys_clk_freq)
-    out = verilog.convert(top, name="sim_core", ports=top.ports())
+def generate(path="sim_core.v", sys_clk_freq=100e6, memtype="DDR3", name="sim_core"):
+    top = SimSoC(sys_clk_freq, memtype=memtype)
+    out = verilog.convert(top, name=name, ports=top.ports())
     out = _fix_constant_comb_blocks(out)
     with open(path, "w") as f:
         f.write(out)
     # Return metadata needed by the testbench.
     return {
+        "memtype":       memtype,
         "address_width": top.port.address_width,
         "data_width":    top.port.data_width,
         "read_latency":  top.phy.settings.read_latency,

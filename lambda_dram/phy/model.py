@@ -103,8 +103,9 @@ class BankModel(Elaboratable):
 # DFI Phase Model ----------------------------------------------------------------------------------
 
 class DFIPhaseModel(Elaboratable):
-    def __init__(self, dfi_iface, n):
+    def __init__(self, dfi_iface, n, rank=0):
         self.phase = phase = dfi_iface.phases[n]
+        self.rank  = rank
 
         self.bank         = phase.bank
         self.address      = phase.address
@@ -123,13 +124,13 @@ class DFIPhaseModel(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         phase = self.phase
-        # Note: single-rank only (cs_n[0]), as in the LiteDRAM model.
-        with m.If(~phase.cs_n[0] & ~phase.ras_n & phase.cas_n):
+        cs = ~phase.cs_n[self.rank]
+        with m.If(cs & ~phase.ras_n & phase.cas_n):
             m.d.comb += [
                 self.activate.eq(phase.we_n),
                 self.precharge.eq(~phase.we_n),
             ]
-        with m.If(~phase.cs_n[0] & phase.ras_n & ~phase.cas_n):
+        with m.If(cs & phase.ras_n & ~phase.cas_n):
             m.d.comb += [
                 self.write.eq(~phase.we_n),
                 self.read.eq(phase.we_n),
@@ -148,7 +149,7 @@ sdram_module_nphases = {
 }
 
 
-def get_sdram_phy_settings(memtype, data_width, clk_freq):
+def get_sdram_phy_settings(memtype, data_width, clk_freq, nranks=1):
     nphases = sdram_module_nphases[memtype]
 
     if memtype == "SDR":
@@ -195,6 +196,7 @@ def get_sdram_phy_settings(memtype, data_width, clk_freq):
         memtype       = memtype,
         databits      = data_width,
         dfi_databits  = data_width if memtype == "SDR" else 2*data_width,
+        nranks        = nranks,
         nphases       = nphases,
         rdphase       = rdphase,
         wrphase       = wrphase,
@@ -217,7 +219,7 @@ class SDRAMPHYModel(Elaboratable):
         PHY settings; generated with :func:`get_sdram_phy_settings` if None.
     """
     def __init__(self, module, settings=None, data_width=None, clk_freq=100e6,
-                 we_granularity=8, init=None):
+                 we_granularity=8, init=None, nranks=1):
         # PHY settings -----------------------------------------------------------------------------
         if settings is None:
             assert data_width is not None
@@ -225,6 +227,7 @@ class SDRAMPHYModel(Elaboratable):
                 memtype    = module.memtype,
                 data_width = data_width,
                 clk_freq   = clk_freq,
+                nranks     = nranks,
             )
 
         self.settings       = settings
@@ -256,6 +259,7 @@ class SDRAMPHYModel(Elaboratable):
         settings = self.settings
 
         nphases    = settings.nphases
+        nranks     = settings.nranks
         bankbits   = self.module.geom_settings.bankbits
         rowbits    = self.module.geom_settings.rowbits
         colbits    = self.module.geom_settings.colbits
@@ -264,24 +268,57 @@ class SDRAMPHYModel(Elaboratable):
         ncols      = 2**colbits
         data_width = settings.dfi_databits*settings.nphases
 
-        # DFI phases -------------------------------------------------------------------------------
-        phases = [DFIPhaseModel(self.dfi, n) for n in range(nphases)]
-        for n, phase in enumerate(phases):
-            m.submodules[f"phase{n}"] = phase
+        # Per-rank DFI phase decoders and banks ------------------------------------------------------
+        all_banks  = []
+        all_phases = []
+        for nr in range(nranks):
+            phases = [DFIPhaseModel(self.dfi, n, rank=nr) for n in range(nphases)]
+            for n, phase in enumerate(phases):
+                m.submodules[f"rank{nr}_phase{n}"] = phase
+            banks = [BankModel(
+                data_width     = data_width,
+                nrows          = nrows,
+                ncols          = ncols,
+                burst_length   = self.burst_length,
+                nphases        = nphases,
+                we_granularity = self.we_granularity,
+                init           = None) for i in range(nbanks)]
+            for n, bank in enumerate(banks):
+                m.submodules[f"rank{nr}_bank{n}"] = bank
+            all_phases.append(phases)
+            all_banks += banks
+            self._connect_rank(m, settings, phases, banks, nb_prefix=f"rank{nr}",
+                               ncols=ncols)
 
-        # Banks ------------------------------------------------------------------------------------
-        banks = [BankModel(
-            data_width     = data_width,
-            nrows          = nrows,
-            ncols          = ncols,
-            burst_length   = self.burst_length,
-            nphases        = nphases,
-            we_granularity = self.we_granularity,
-            init           = None) for i in range(nbanks)]
-        for n, bank in enumerate(banks):
-            m.submodules[f"bank{n}"] = bank
+        # Connect banks to DFI phases (read datapath, ORed across all ranks) -----------------------
+        phases0 = all_phases[0]
+        banks_read      = Signal()
+        banks_read_data = Signal(data_width)
+        m.d.comb += [
+            banks_read.eq(reduce(or_, [bank.read for bank in all_banks])),
+            banks_read_data.eq(reduce(or_, [bank.read_data for bank in all_banks])),
+        ]
 
-        # Connect DFI phases to banks (CMDs, write datapath) ----------------------------------------
+        # Simulate read latency --------------------------------------------------------------------
+        for i in range(settings.read_latency):
+            new_banks_read      = Signal(name=f"banks_read_d{i+1}")
+            new_banks_read_data = Signal(data_width, name=f"banks_read_data_d{i+1}")
+            m.d.sync += [
+                new_banks_read.eq(banks_read),
+                new_banks_read_data.eq(banks_read_data),
+            ]
+            banks_read      = new_banks_read
+            banks_read_data = new_banks_read_data
+
+        m.d.comb += [
+            Cat(phase.rddata_valid for phase in phases0).eq(
+                Cat(banks_read for _ in phases0)),
+            Cat(phase.rddata for phase in phases0).eq(banks_read_data),
+        ]
+        return m
+
+    def _connect_rank(self, m, settings, phases, banks, nb_prefix, ncols):
+        """Connect one rank's DFI phase decoders to its banks (CMDs, write datapath)."""
         for nb, bank in enumerate(banks):
             # Bank activate
             activates = Signal(len(phases))
@@ -345,29 +382,3 @@ class SDRAMPHYModel(Elaboratable):
                             bank.read.eq(phase.bank == nb),
                             bank.read_col.eq(phase.address),
                         ]
-
-        # Connect banks to DFI phases (CMDs, read datapath) -----------------------------------------
-        banks_read      = Signal()
-        banks_read_data = Signal(data_width)
-        m.d.comb += [
-            banks_read.eq(reduce(or_, [bank.read for bank in banks])),
-            banks_read_data.eq(reduce(or_, [bank.read_data for bank in banks])),
-        ]
-
-        # Simulate read latency --------------------------------------------------------------------
-        for i in range(settings.read_latency):
-            new_banks_read      = Signal(name=f"banks_read_d{i+1}")
-            new_banks_read_data = Signal(data_width, name=f"banks_read_data_d{i+1}")
-            m.d.sync += [
-                new_banks_read.eq(banks_read),
-                new_banks_read_data.eq(banks_read_data),
-            ]
-            banks_read      = new_banks_read
-            banks_read_data = new_banks_read_data
-
-        m.d.comb += [
-            Cat(phase.rddata_valid for phase in phases).eq(
-                Cat(banks_read for _ in phases)),
-            Cat(phase.rddata for phase in phases).eq(banks_read_data),
-        ]
-        return m

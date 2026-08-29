@@ -166,6 +166,47 @@ class MT48LC16M16(SDRModule):
     technology_timings = _TechnologyTimings(tREFI=64e6/8192, tWTR=(2, None), tCCD=(1, None), tRRD=(None, 15))
     speedgrade_timings = {"default": _SpeedgradeTimings(tRP=20, tRCD=20, tWR=15, tRFC=(None, 66), tFAW=None, tRAS=44)}
 
+# DDR2 ---------------------------------------------------------------------------------------------
+
+class DDR2Module(SDRAMModule):
+    memtype = "DDR2"
+
+
+class MT47H32M16(DDR2Module):
+    # Micron 512Mb (32M x16). geometry
+    nbanks = 4
+    nrows  = 8192
+    ncols  = 1024
+    # timings
+    technology_timings = _TechnologyTimings(tREFI=64e6/8192, tWTR=(None, 7.5), tCCD=(2, None), tRRD=(None, 10))
+    speedgrade_timings = {
+        "default": _SpeedgradeTimings(tRP=15, tRCD=15, tWR=15, tRFC=(None, 105), tFAW=(None, 45), tRAS=40),
+    }
+
+
+class MT47H64M16(DDR2Module):
+    # Micron 1Gb (64M x16). geometry
+    nbanks = 8
+    nrows  = 8192
+    ncols  = 1024
+    # timings
+    technology_timings = _TechnologyTimings(tREFI=64e6/8192, tWTR=(None, 7.5), tCCD=(2, None), tRRD=None)
+    speedgrade_timings = {
+        "default": _SpeedgradeTimings(tRP=15, tRCD=15, tWR=15, tRFC=(None, 127.5), tFAW=None, tRAS=None),
+    }
+
+
+class P3R1GE4JGF(DDR2Module):
+    # Elpida 1Gb (64M x16). geometry
+    nbanks = 8
+    nrows  = 8192
+    ncols  = 1024
+    # timings
+    technology_timings = _TechnologyTimings(tREFI=64e6/8192, tWTR=(None, 7.5), tCCD=(2, None), tRRD=None)
+    speedgrade_timings = {
+        "default": _SpeedgradeTimings(tRP=12.5, tRCD=12.5, tWR=15, tRFC=(None, 127.5), tFAW=None, tRAS=None),
+    }
+
 # DDR3 (SDRAM memory modules, tCK ~ 1.25 to 2.5ns) --------------------------------------------------
 
 class DDR3Module(SDRAMModule):
@@ -265,3 +306,49 @@ class H5TQ4G63CFR(DDR3Module):
 class H5TQ4G63EFR(H5TQ4G63CFR):
     # Hynix 4Gb (256M x16), Sipeed Tang Mega 138K (Pro) Dock DDR3.
     pass
+
+# DDR4 ---------------------------------------------------------------------------------------------
+
+class DDR4Module(SDRAMModule):
+    memtype = "DDR4"
+
+
+class MT40A512M16(DDR4Module):
+    # Micron 8Gb (512M x16). geometry
+    ngroupbanks = 4
+    ngroups     = 2
+    nbanks      = ngroups * ngroupbanks
+    nrows       = 65536
+    ncols       = 1024
+    # timings
+    trefi = {"1x": 64e6/8192,   "2x": (64e6/8192)/2, "4x": (64e6/8192)/4}
+    trfc  = {"1x": (None, 350), "2x": (None, 260),   "4x": (None, 160)}
+    technology_timings = _TechnologyTimings(tREFI=trefi, tWTR=(4, 7.5), tCCD=(4, None), tRRD=(4, 4.9), tZQCS=(128, 80))
+    speedgrade_timings = {
+        # JEDEC DDR4 x16 organisation requires the 28 nCK tFAW floor (vs 20 nCK for x4/x8).
+        "2400": _SpeedgradeTimings(tRP=13.32, tRCD=13.32, tWR=15, tRFC=trfc, tFAW=(28, 25), tRAS=32),
+    }
+    speedgrade_timings["default"] = speedgrade_timings["2400"]
+
+# LPDDR4 -------------------------------------------------------------------------------------------
+
+class LPDDR4Module(SDRAMModule):
+    memtype = "LPDDR4"
+
+
+class MT53E256M16D1(LPDDR4Module):
+    # Micron 4Gb (256M x16). geometry
+    nbanks = 8
+    nrows  = 32768
+    ncols  = 1024
+    # timings
+    # Masked writes require tCCDMW=32 (tCCD=8 for regular writes).
+    tccd = {"write": (8, None), "masked-write": (32, None)}
+    technology_timings = _TechnologyTimings(
+        tREFI=32e6/8192, tWTR=(8, 10), tCCD=tccd["masked-write"], tRRD=(4, 10), tZQCS=None)
+    speedgrade_timings = {
+        # LPDDR4 8-bank tFAW per JESD209-4: max(32 nCK, 40 ns).
+        "1866": _SpeedgradeTimings(tRP=(3, 21), tRCD=(4, 18), tWR=(4, 18), tRFC=(None, 180),
+                                   tFAW=(32, 40), tRAS=(3, 42)),
+    }
+    speedgrade_timings["default"] = speedgrade_timings["1866"]

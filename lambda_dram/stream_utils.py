@@ -116,6 +116,36 @@ class StreamAsyncFIFO(Elaboratable):
         return m
 
 
+class StreamConverter(Elaboratable):
+    """Width converter for ``{"data": w}`` streams (LiteX ``stream.Converter``).
+
+    Packs narrow beats into wide ones (up), splits wide beats into narrow ones
+    (down), or passes through when widths are equal.
+    """
+    def __init__(self, width_from, width_to, reverse=False):
+        self.width_from = width_from
+        self.width_to   = width_to
+        self.reverse    = reverse
+        self.sink   = make_stream({"data": width_from}, path=("conv_sink",))
+        self.source = make_stream({"data": width_to}, path=("conv_source",))
+
+    def elaborate(self, platform):
+        m = Module()
+        if self.width_from == self.width_to:
+            connect_stream(m, self.sink, self.source)
+        elif self.width_from < self.width_to:
+            m.submodules.up = up = StrideUpConverter(
+                {"data": self.width_from}, {"data": self.width_to}, reverse=self.reverse)
+            connect_stream(m, self.sink, up.sink)
+            connect_stream(m, up.source, self.source)
+        else:
+            m.submodules.down = down = StrideDownConverter(
+                {"data": self.width_from}, {"data": self.width_to}, reverse=self.reverse)
+            connect_stream(m, self.sink, down.sink)
+            connect_stream(m, down.source, self.source)
+        return m
+
+
 class StrideDownConverter(Elaboratable):
     """Split each wide beat into ``ratio`` narrow beats, per-field striding.
 

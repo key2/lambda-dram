@@ -78,8 +78,9 @@ async def csr_read(ctx, bus, addr, width=32):
         ctx.set(bus.r_stb, 1)
         await ctx.tick()
         ctx.set(bus.r_stb, 0)
-        await ctx.tick()
+        # r_data is valid in the cycle following the r_stb assertion.
         value |= ctx.get(bus.r_data) << (32*i)
+        await ctx.tick()
     return value
 
 
